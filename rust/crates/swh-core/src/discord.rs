@@ -58,7 +58,11 @@ pub fn build_summary_message(outcomes: &[WorkoutOutcome]) -> String {
             lines.push(format!("❌ **{}** — sync failed: {}", outcome.title, error));
             continue;
         }
-        if outcome.exercise_count == 0 {
+        if outcome.exercise_count == 0 && outcome.unmapped.is_empty() {
+            // Nothing to sync and nothing missed: a track that holds only an announcement, like
+            // 2026-11-26's "THANKSGIVING TURKY GRINDER" / "CLASSES 8 & 9 ONLY".
+            lines.push(format!("⏭️ **{}** — no exercises listed", outcome.title));
+        } else if outcome.exercise_count == 0 {
             // Skipped rather than synced — no exercise resolved, so no Hevy routine was written
             // (an empty routine would be rejected by Hevy). The unmapped list below shows what
             // to add to ExerciseAlias to fix it.
@@ -137,6 +141,23 @@ mod tests {
         assert!(!msg.contains('✅'));
         assert!(msg.contains("nothing synced"));
         assert!(msg.contains("DB Reverse Lunges"));
+    }
+
+    #[test]
+    fn an_announcement_only_track_is_not_reported_as_a_failed_resolve() {
+        let outcomes = vec![WorkoutOutcome {
+            title: "THANKSGIVING TURKY GRINDER".to_string(),
+            exercise_count: 0,
+            unmapped: vec![],
+            load_unknown: vec![],
+            unsupported_fields: vec![],
+            error: None,
+        }];
+        let msg = build_summary_message(&outcomes);
+        assert_eq!(
+            msg,
+            "⏭️ **THANKSGIVING TURKY GRINDER** — no exercises listed"
+        );
     }
 
     #[test]

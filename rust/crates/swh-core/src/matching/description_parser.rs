@@ -54,7 +54,7 @@ static SKIP_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // A "Rest" line — a bare "Rest" interval (an EMOM's "Minute 5: Rest" after its label is
         // stripped), or one whose duration `REST_RE` could not read ("Rest b/t rounds"). The
         // timed forms are attached to the preceding movement before this point.
-        r"(?i)^Rest\b",
+        r"(?i)^:?\s*Rest\b",
         // A quoted workout name on its own line (e.g. "Vaya Con Dios") — not an exercise.
         "^[\"\u{201c}][^\"\u{201d}]*[\"\u{201d}]$",
         // A bare set/rep prescription on its own line after a movement (e.g. "5/5 x 4 Sets @ 40%").
@@ -95,6 +95,23 @@ static SKIP_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)^choice\s+(?:on|of)\b",
         // An equipment spec line, "Box Height: 24/20in" — the `Dumbbells:` sibling for boxes.
         r"(?i)^(?:box\s+)?height\s*:",
+        // Class-time notices on holiday posts: "CLASSES 8 & 9 ONLY", "CLASSES 12P & 4,5P"
+        // (2026-11-26, 11-27). A holiday track can consist of nothing else.
+        r"(?i)^CLASS(?:ES)?\s+\d",
+        // A partner/team format line, "Teams of 2, For Time". The round count, if any, is on a
+        // line of its own.
+        r"(?i)^teams?\s+of\s+\d+\b",
+        // A calorie buy-in/out on no named machine, "100 Calorie Buy out" — nothing to resolve.
+        r"(?i)^\d+\s*Cal(?:orie)?s?\s+buy[\s-]?(?:in|out)\s*$",
+        // A machine-conversion table: the "Machine Conversions:" heading and its "200m Run = 6
+        // Shuttle Runs or …" rows: an "=" listing alternatives is a substitution table, not
+        // work to do. ("1 Round = 10 Burpees + …" has no "or" and still parses.)
+        r"(?i)^machine\s+conversions?\b",
+        r"(?i)=.*\bor\b",
+        // A numbered-list marker with nothing after it ("4."), left behind by a coach's typo.
+        r"^\d+[.)]$",
+        // Coaching prose under a lift: "Perform as TnG Reps and Rest 20 seconds between …".
+        r"(?i)^perform\s+(?:as|each|all|the)\b",
     ]
     .iter()
     .map(|p| Regex::new(p).unwrap())
@@ -140,9 +157,10 @@ static ALTERNATING_STATIONS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)stations?").unwrap());
 /// A bare "5 Rounds" / "5 Rounds:" / "3 Sets" / "4 Sets:" line — a fixed round count applied to
 /// the movements that follow (N sets each), not itself an exercise. Distinct from the "30/30 X 7
-/// Rounds" work/rest header (`WORKREST_ROUNDS_RE`).
+/// Rounds" work/rest header (`WORKREST_ROUNDS_RE`). "4 Rounds for time" and "3 RFT" are the same
+/// count (2026-11-26 synced every movement at one set because the suffix defeated the anchor).
 static ROUNDS_RE: LazyLock<Regex> =
-    LazyLock::new(|| header_regex(r"(\d+)\s+(?:Rounds?|Sets?)\s*:?$"));
+    LazyLock::new(|| header_regex(r"(\d+)\s+(?:Rounds?|Sets?|RFT)(?:\s+for\s+time)?\s*:?$"));
 /// A round count carried inside a longer header: "5 Rounds- 15 Min Cap", "For Time · 4 Rounds -
 /// Cap 12 Min", "35:00: (Teams of 2) · 4 Rounds". Checked before `SECTION_NOISE_RE`, which would
 /// otherwise take "For Time …" as a plain boundary and leave the movements at one set.
@@ -312,10 +330,31 @@ static BARE_REPS_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 /// A complex's rep line — "1+1+1 @ 60-65%" under "High Hang Clean + Hang Clean + Low Hang Clean":
-/// one rep count per movement of the complex, in order, at a shared percentage.
+/// one rep count per movement of the complex, in order, at a shared percentage. A leading "N X"
+/// is that many sets of it: "2 X 5+5" under "Strict Press + Push Press" (2026-11-24).
 static COMPLEX_REPS_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d+(?:\s*\+\s*\d+)+)\s*(?:@\s*(\d+)\s*(?:-\s*\d+\s*)?%\s*\+?)?$").unwrap()
+    Regex::new(
+        r"(?i)^(?:(\d+)\s*x\s*)?(\d+(?:\s*\+\s*\d+)+)\s*(?:@\s*(\d+)\s*(?:-\s*\d+\s*)?%\s*\+?)?$",
+    )
+    .unwrap()
 });
+/// A "Starting @ 70% and increasing to a heavy for the day" line under a lift (2026-11-19): the
+/// percentage the lift's sets start from. The rest of the line is coaching prose.
+static STARTING_PERCENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:start(?:ing)?|begin(?:ning)?)\s+(?:@|at)\s*(\d+)\s*%").unwrap()
+});
+/// "Max Burpee Box Jump Overs in Remaining Time" (2026-11-18): a real movement to finish each set
+/// with. Without this, `SECTION_NOISE_RE`'s "remaining time" dropped the whole line.
+static MAX_IN_REMAINING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^max(?:\s+reps)?\s+(?:of\s+)?(.+?)\s+(?:in|with|for)\s+(?:the\s+)?(?:remaining\s+time|time\s+remaining)\s*$",
+    )
+    .unwrap()
+});
+/// A movement line ending in "or" — "3 Bar Muscle Ups or" over "8 Pull Ups + 5 Push Ups"
+/// (2026-11-18). The next movement line is the scaled alternative; the Rx one is kept, the same way
+/// a men's/women's pair keeps its first number.
+static TRAILING_OR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s+or\s*$").unwrap());
 /// An explicit per-set prescription listed under a movement — "Set 1: 8 Reps @ 60-65%",
 /// "Set 4: 6 Reps @ 75%+", "Set 6: Max Reps @ 85%". A range takes its low end and a trailing "+"
 /// is dropped, matching `REPS_PERCENT_RE`. "Max Reps" yields no rep count (there is no number to
@@ -404,11 +443,35 @@ static CAL_SUFFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(\D.*?)\s+\d+(?:\s*[/-]\s*\d+)?\s*Cals?\.?\s*$").unwrap());
 static CAL_SINGLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\d+(?:-\d+)?\s*Cal(?:orie)?s?\s+(.+)$").unwrap());
+/// A calorie target per set, "7/5 - 7/5 - 9/7 - 12/9 - 12/9 Calorie Row" (2026-11-18): one set per
+/// rung, each the flat 60s of any calorie target. Needs a "/" pair or three rungs, so the "10-15 Cal
+/// Row" range stays `CAL_SINGLE_RE`'s one set.
+static CAL_LADDER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(\d+(?:\s*/\s*\d+)?(?:\s*-\s*\d+(?:\s*/\s*\d+)?)+)\s*Cal(?:orie)?s?\s+(.+)$")
+        .unwrap()
+});
+/// A cardio machine named on its own — the movement a bare men's/women's pair ("12/10 Ski",
+/// 2026-11-29) counts calories on rather than reps.
+static CARDIO_MACHINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:row(?:er|\s*erg)?|ski(?:\s*erg)?|(?:echo\s+|assault\s+|air\s*)?bike(?:\s*erg)?)$",
+    )
+    .unwrap()
+});
+/// An isometric hold — "Side Plank", "HS Hold", "Wall Sit". Its count is seconds: "30/ Side Plank"
+/// (2026-11-19) is thirty seconds a side, and as reps it was dropped against the duration template.
+/// Anchored at the end so "Plank Jacks" and "Plank Pull Through" keep their reps.
+static ISOMETRIC_HOLD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:plank|hold|wall\s+sit|dead\s+hang)$").unwrap());
 /// A leading rep range — "10-15 Burpees" (do 10-15 reps). The name is what follows; reps take the
 /// low end of the range (the athlete trues up in Hevy). Distinct from `DASH_REP_SERIES_RE`, which
 /// is a name *followed* by a set-by-set scheme ("Back Squat 12-10-8").
 static RANGE_REPS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+)\s*-\s*\d+\s+(\D.+)$").unwrap());
+/// A rep ladder in front of the movement, "18-15-12 Pull Up" (2026-11-27): one set per rung. Three
+/// rungs or more, since two is `RANGE_REPS_RE`'s range.
+static LEADING_LADDER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d+(?:\s*-\s*\d+){2,})\s+(\D.+)$").unwrap());
 /// A leading ":SS" seconds duration — ":45 Plank Hold", ":60 KB Farmers Walk". Stripped so the name
 /// resolves; the seconds become the set duration.
 /// A per-side pair (":15/:15 Copenhagen Plank") takes its first duration.
@@ -422,6 +485,10 @@ static ESTABLISH_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+/// The tail of a percentage that wrapped onto its own line — "% of 1RM Deadlift" (2026-11-20). The
+/// movement is what follows; the percentage itself is on the rep line above.
+static OF_RM_PREFIX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^%?\s*of\s+(?:an?\s+|the\s+|your\s+)?\d+\s*RM\s+").unwrap());
 /// A trailing loading instruction — "Push Press for load:", "50ft Sled Push, For Load".
 static FOR_LOAD_SUFFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[\s,]*\bfor\s+load\s*:?\s*$").unwrap());
@@ -500,6 +567,13 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
     let mut last_group: Vec<usize> = Vec::new();
     // An open run of rep lines under `last_group`; see `apply_reps_line`.
     let mut reps_block: Option<RepsBlock> = None;
+    // A rep line seen before any movement, held for the movement that follows it.
+    let mut pending_reps: Option<RepsLine> = None;
+    // The previous movement line ended in "or": the next one is its alternative, and is dropped.
+    let mut skip_alternative = false;
+    // A plain "5 Sets" / "4 Rounds" header with no movement under it yet. An AMRAP header right
+    // after it is the work done *in* each set, not a new section.
+    let mut rounds_header_open = false;
     macro_rules! close_emom {
         () => {
             if let Some(acc) = emom.take() {
@@ -507,6 +581,8 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
             }
             // A ladder header ("21-15-9") and a station group both belong to their section.
             pending_rep_scheme = None;
+            pending_reps = None;
+            skip_alternative = false;
             station_block = false;
             header_since_movement = true;
         };
@@ -596,6 +672,7 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
             close_emom!();
             let rounds: u32 = caps[1].parse().unwrap_or(1);
             mode = LineMode::Rounds { rounds };
+            rounds_header_open = true;
             continue;
         }
 
@@ -615,6 +692,7 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
             close_emom!();
             let rounds: u32 = caps[1].parse().unwrap_or(1);
             mode = LineMode::Rounds { rounds };
+            rounds_header_open = true;
             continue;
         }
 
@@ -636,12 +714,23 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
         }
 
         if AMRAP_RE.is_match(trimmed) || AMRAP_OPEN_RE.is_match(trimmed) {
+            // "5 Sets" / "2:00 AMRAP" (2026-11-18) is five sets of a two-minute AMRAP. Replacing
+            // the stated count with the AMRAP's round estimate cost two of the five.
+            if rounds_header_open && matches!(mode, LineMode::Rounds { .. }) {
+                continue;
+            }
             close_emom!();
+            rounds_header_open = false;
             mode = LineMode::AmrapEstimate {
                 rounds: AMRAP_ESTIMATE_DEFAULT_ROUNDS,
             };
             continue;
         }
+
+        let trimmed = match MAX_IN_REMAINING_RE.captures(trimmed) {
+            Some(caps) => caps.get(1).unwrap().as_str(),
+            None => trimmed,
+        };
 
         // A section-boundary noise line ends the current section: drop it and reset to a plain
         // list so a trailing bare movement isn't replicated by the section it followed.
@@ -744,7 +833,9 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
         }
 
         if let Some(reps_line) = parse_reps_line(content) {
-            if !last_group.is_empty() {
+            if last_group.is_empty() {
+                pending_reps = Some(reps_line);
+            } else {
                 let rounds = if header_since_movement {
                     Some(mode_rounds(mode))
                 } else {
@@ -758,6 +849,16 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
                     &mut reps_block,
                 );
                 header_since_movement = false;
+            }
+            continue;
+        }
+
+        if let Some(caps) = STARTING_PERCENT_RE.captures(content) {
+            let percent = caps[1].parse::<f64>().ok().map(|p| p / 100.0);
+            for &idx in &last_group {
+                for set in &mut lines_out[idx].sets {
+                    set.percent_1rm = set.percent_1rm.or(percent);
+                }
             }
             continue;
         }
@@ -783,6 +884,18 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
         if SKIP_PATTERNS.iter().any(|re| re.is_match(content)) {
             continue;
         }
+
+        if skip_alternative {
+            skip_alternative = false;
+            continue;
+        }
+        let content = match TRAILING_OR_RE.find(content) {
+            Some(m) => {
+                skip_alternative = true;
+                &content[..m.start()]
+            }
+            None => content,
+        };
 
         // A couplet station ("Push ups/ TRX supinated row") holds two movements that are each
         // their own Hevy exercise but share one station slot: the station is counted once above,
@@ -824,8 +937,28 @@ pub fn parse_description(description: &str) -> Vec<ParsedExerciseLine> {
             }
         }
         if !group.is_empty() {
+            // "1 Pause Back Squat + 3 BackSquats @ 80%": the percentage is written once, at the
+            // end, for the whole complex.
+            if group.len() > 1 && PLUS_SEPARATOR_RE.is_match(content) {
+                let (last, rest) = group.split_last().unwrap();
+                let percent = lines_out[*last].sets.first().and_then(|s| s.percent_1rm);
+                let unloaded = rest
+                    .iter()
+                    .all(|&i| lines_out[i].sets.iter().all(|s| s.percent_1rm.is_none()));
+                if percent.is_some() && unloaded {
+                    for &i in rest {
+                        for set in &mut lines_out[i].sets {
+                            set.percent_1rm = percent;
+                        }
+                    }
+                }
+            }
+            if let Some(reps_line) = pending_reps.take() {
+                apply_reps_line(&mut lines_out, &group, &reps_line, None, &mut reps_block);
+            }
             last_group = group;
             header_since_movement = false;
+            rounds_header_open = false;
         }
     }
 
@@ -876,6 +1009,8 @@ struct RepsLine {
     /// those movements in order.
     reps: Vec<Option<i64>>,
     percent_1rm: Option<f64>,
+    /// How many sets the line stands for: 1, or N for an "N X 5+5".
+    count: usize,
 }
 
 fn parse_reps_line(content: &str) -> Option<RepsLine> {
@@ -883,8 +1018,14 @@ fn parse_reps_line(content: &str) -> Option<RepsLine> {
         m.and_then(|m| m.as_str().parse::<f64>().ok())
             .map(|p| p / 100.0)
     };
+    // A list marker fused to the count, "3.3 Reps @ 60-70%" (2026-11-20). Nothing here is a
+    // decimal: a rep count is a whole number.
+    let content = LIST_MARKER_LOOSE_RE
+        .captures(content)
+        .map_or(content, |c| c.get(1).unwrap().as_str());
     if let Some(caps) = BARE_REPS_RE.captures(content) {
         return Some(RepsLine {
+            count: 1,
             reps: vec![caps[1].parse().ok()],
             // "@ 40-45% of 1RM Back Squats": a percentage of a different lift's max.
             percent_1rm: if caps.get(3).is_some() {
@@ -896,8 +1037,13 @@ fn parse_reps_line(content: &str) -> Option<RepsLine> {
     }
     let caps = COMPLEX_REPS_RE.captures(content)?;
     Some(RepsLine {
-        reps: caps[1].split('+').map(|r| r.trim().parse().ok()).collect(),
-        percent_1rm: percent(caps.get(2)),
+        reps: caps[2].split('+').map(|r| r.trim().parse().ok()).collect(),
+        percent_1rm: percent(caps.get(3)),
+        count: caps
+            .get(1)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(1usize)
+            .max(1),
     })
 }
 
@@ -905,7 +1051,7 @@ fn parse_reps_line(content: &str) -> Option<RepsLine> {
 struct RepsBlock {
     group: Vec<usize>,
     /// The first line's per-movement sets, kept so a second line can turn the block into a list.
-    first: Vec<SetSpec>,
+    first: Vec<Vec<SetSpec>>,
     lines: usize,
 }
 
@@ -917,6 +1063,8 @@ struct RepsBlock {
 ///   60%" / … / "1-2 Reps @ 90%" ramp is six sets, replacing any count from the section header.
 /// - **After a new header** (`rounds` is `Some`), the line is *more* sets: "2 Snatch @ 70%" under
 ///   one 7:00 EMOM, then "A 2. 7:00 EMOM" / "1 Rep @ 75%", adds seven singles at 75%.
+///
+/// A line multiplied out ("2 X 5+5") is always that many sets, never a restatement.
 ///
 /// Every set keeps the movement's stated load. Untreated, each of these lines became a junk
 /// exercise and left the movement with no reps or percentage at all.
@@ -939,12 +1087,13 @@ fn apply_reps_line(
         ..Default::default()
     };
 
+    let count = reps_line.count;
     if let Some(rounds) = rounds {
         for (i, &idx) in group.iter().enumerate() {
             let spec = spec_for(i, &lines_out[idx]);
             lines_out[idx]
                 .sets
-                .extend(std::iter::repeat_n(spec, rounds as usize));
+                .extend(std::iter::repeat_n(spec, rounds as usize * count));
         }
         *block = None;
         return;
@@ -955,9 +1104,9 @@ fn apply_reps_line(
             for (i, &idx) in group.iter().enumerate() {
                 let spec = spec_for(i, &lines_out[idx]);
                 if b.lines == 1 {
-                    lines_out[idx].sets = vec![b.first[i].clone()];
+                    lines_out[idx].sets = b.first[i].clone();
                 }
-                lines_out[idx].sets.push(spec);
+                lines_out[idx].sets.extend(std::iter::repeat_n(spec, count));
             }
             b.lines += 1;
         }
@@ -965,11 +1114,15 @@ fn apply_reps_line(
             let mut first = Vec::new();
             for (i, &idx) in group.iter().enumerate() {
                 let spec = spec_for(i, &lines_out[idx]);
-                for set in &mut lines_out[idx].sets {
-                    set.reps = spec.reps.or(set.reps);
-                    set.percent_1rm = spec.percent_1rm.or(set.percent_1rm);
+                if count > 1 {
+                    lines_out[idx].sets = vec![spec.clone(); count];
+                } else {
+                    for set in &mut lines_out[idx].sets {
+                        set.reps = spec.reps.or(set.reps);
+                        set.percent_1rm = spec.percent_1rm.or(set.percent_1rm);
+                    }
                 }
-                first.push(spec);
+                first.push(vec![spec; count]);
             }
             *block = Some(RepsBlock {
                 group: group.to_vec(),
@@ -1056,6 +1209,19 @@ fn split_couplet(content: &str) -> Vec<&str> {
 }
 
 fn parse_exercise_line(trimmed: &str) -> Option<ParsedExerciseLine> {
+    let mut line = parse_movement(trimmed)?;
+    // A count on a hold is its duration (see `ISOMETRIC_HOLD_RE`).
+    if ISOMETRIC_HOLD_RE.is_match(&line.name_text) {
+        for set in &mut line.sets {
+            if set.duration_seconds.is_none() {
+                set.duration_seconds = set.reps.take();
+            }
+        }
+    }
+    Some(line)
+}
+
+fn parse_movement(trimmed: &str) -> Option<ParsedExerciseLine> {
     let (text, rpe_note) = extract_rpe(trimmed);
     // Strip an equipment dimension before the load annotation, so "(24/20in)" is never mistaken
     // for a men's/women's weight pair.
@@ -1067,6 +1233,7 @@ fn parse_exercise_line(trimmed: &str) -> Option<ParsedExerciseLine> {
     // "for load:" / "(Choose a Challenging Height)", and punctuation left dangling by any of the
     // strips above.
     let text = ESTABLISH_PREFIX_RE.replace(text.trim(), "").to_string();
+    let text = OF_RM_PREFIX_RE.replace(&text, "").to_string();
     let text = FOR_LOAD_SUFFIX_RE.replace(&text, "").to_string();
     let text = PROSE_PAREN_RE.replace(&text, "").to_string();
     let text = TRAILING_PUNCT_RE.replace(text.trim(), "").to_string();
@@ -1130,6 +1297,20 @@ fn parse_exercise_line(trimmed: &str) -> Option<ParsedExerciseLine> {
         });
     }
 
+    if let Some(caps) = CAL_LADDER_RE.captures(&text) {
+        let rungs = caps[1].split('-').count();
+        if rungs >= 3 || caps[1].contains('/') {
+            set.duration_seconds = Some(60);
+            set.distance_meters = Some(0);
+            return Some(ParsedExerciseLine {
+                name_text: caps[2].trim().to_string(),
+                sets: vec![set; rungs],
+                rpe_note,
+                rest_seconds_after: None,
+            });
+        }
+    }
+
     if let Some(caps) = CAL_RE.captures(&text) {
         // Decision: calorie-target intervals always log as a flat 60s/0km activity,
         // regardless of the calorie number (the men's/first value is intentionally unused).
@@ -1190,7 +1371,13 @@ fn parse_exercise_line(trimmed: &str) -> Option<ParsedExerciseLine> {
     }
 
     if let Some(caps) = XY_REPS_RE.captures(&text) {
-        set.reps = caps[1].parse().ok();
+        if CARDIO_MACHINE_RE.is_match(caps[3].trim()) {
+            // "12/10 Ski": calories, so the same flat 60s as a spelled-out "Cal".
+            set.duration_seconds = Some(60);
+            set.distance_meters = Some(0);
+        } else {
+            set.reps = caps[1].parse().ok();
+        }
         return Some(ParsedExerciseLine {
             name_text: caps[3].trim().to_string(),
             sets: vec![set],
@@ -1206,6 +1393,19 @@ fn parse_exercise_line(trimmed: &str) -> Option<ParsedExerciseLine> {
         return Some(ParsedExerciseLine {
             name_text: caps[2].trim().to_string(),
             sets: vec![set],
+            rpe_note,
+            rest_seconds_after: None,
+        });
+    }
+
+    if let Some(caps) = LEADING_LADDER_RE.captures(&text) {
+        let scheme: Vec<i64> = caps[1]
+            .split('-')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
+        return Some(ParsedExerciseLine {
+            name_text: caps[2].trim().to_string(),
+            sets: ladder_sets(&scheme, explicit_weight_lb),
             rpe_note,
             rest_seconds_after: None,
         });
@@ -2571,5 +2771,147 @@ mod tests {
             "Back Squat\nPercentages are based off a 1RM Back Squat.\nSuggested loading and jumps for 3RM for the day.\nBox Height: 24/20in\nTime Cap\nRest 2:00",
         );
         assert_eq!(names(&lines), vec!["Back Squat"]);
+    }
+
+    // ---- 2026-11-17 → 11-29 triage. Every description below is verbatim from SugarWOD. ----
+
+    #[test]
+    fn rounds_for_time_is_a_round_count() {
+        // 2026-11-26: read as an exercise, so every movement synced one set instead of four.
+        let lines = parse("4 Rounds for time\n\n25 Thrusters\n25 Burpee  Over the Bar");
+        assert_eq!(names(&lines), vec!["Thrusters", "Burpee  Over the Bar"]);
+        assert!(lines.iter().all(|l| l.sets.len() == 4), "{lines:?}");
+    }
+
+    #[test]
+    fn a_leading_rep_ladder_on_the_movement_line_is_one_set_per_rung() {
+        // 2026-11-27. A two-number range ("10-15 Burpees") is still a single set at its low end.
+        let lines = parse("B. 22 Min AMRAP \nRow or Ski\n18-15-12 Pull Up\nBike");
+        assert_eq!(names(&lines), vec!["Row or Ski", "Pull Up", "Bike"]);
+        assert_eq!(reps(&lines[1]), [18, 15, 12].map(Some).to_vec());
+        assert_eq!(reps(&parse("10-15 Burpees")[0]), vec![Some(10)]);
+    }
+
+    #[test]
+    fn a_calorie_ladder_is_one_set_per_rung_and_an_amrap_inside_sets_keeps_the_set_count() {
+        // 2026-11-18 HYROX: the whole track synced nothing. "5 Sets" was overridden by the
+        // AMRAP's 3-round estimate, the ladder stayed on the name, and the burpee line was
+        // dropped as "remaining time" section noise.
+        let lines = parse(
+            "5 Sets\n2:00 AMRAP\n7/5 - 7/5 - 9/7 - 12/9 - 12/9 Calorie Row\n7/5 - 7/5 - 9/7 - 12/9 - 12/9 Calorie Echo Bike\nMax Burpee Box Jump Overs in Remaining Time\nRest 2:00 b/t Sets",
+        );
+        assert_eq!(
+            names(&lines),
+            vec!["Row", "Echo Bike", "Burpee Box Jump Overs"]
+        );
+        for line in &lines {
+            assert_eq!(line.sets.len(), 5, "{line:?}");
+        }
+        assert_eq!(lines[0].sets[0].duration_seconds, Some(60));
+        assert_eq!(lines[0].sets[0].reps, None, "calories are not reps");
+    }
+
+    #[test]
+    fn a_trailing_or_takes_the_rx_movement_and_drops_the_alternative() {
+        // 2026-11-18 Performance.
+        let lines = parse(
+            "B.For Time \n10 Rounds\n3 Bar Muscle Ups or\n8 Pull Ups + 5 Push Ups \n6 Power Snatch\n200m Run\n\n\nMachine Conversions:\n200m Run = 6 Shuttle Runs or 500/450m BikeErg or 250/225m Row or 220/195m SkiErg",
+        );
+        assert_eq!(names(&lines), vec!["Bar Muscle Ups", "Power Snatch", "Run"]);
+        assert!(lines.iter().all(|l| l.sets.len() == 10), "{lines:?}");
+        assert_eq!(lines[0].sets[0].reps, Some(3));
+    }
+
+    #[test]
+    fn a_starting_percentage_line_loads_the_lift_above() {
+        // 2026-11-19 Performance.
+        let lines = parse(
+            "A. Every 2:30 x 5 Sets\n3 Push Press\nStarting @ 70% and increasing to a heavy for the day",
+        );
+        assert_eq!(names(&lines), vec!["Push Press"]);
+        assert_eq!(reps(&lines[0]), vec![Some(3); 5]);
+        assert_eq!(percents(&lines[0]), vec![Some(0.70); 5]);
+    }
+
+    #[test]
+    fn a_rep_line_before_its_movement_waits_for_it() {
+        // 2026-11-20 Performance: "60-70% of 1RM Deadlift" broken across lines with a stray "4."
+        // list marker. Seven junk names, and the deadlift itself never synced.
+        let lines = parse(
+            "A. Every 3:00 x 4 Sets\n3.3 Reps @ 60-70%\n4.\nPerform as TnG Reps and Rest 20 seconds between cluster sets\n% of 1RM Deadlift\n\nB.16:00 EMOM\nMinute 1: 8 Back Squats (95/65)\nMinute 2:  10 Dual DB Box Step-Ups\nMinute 3: :30 Weighted Wall Sit\nMinute 4: :Rest",
+        );
+        assert_eq!(
+            names(&lines),
+            vec![
+                "Deadlift",
+                "Back Squats",
+                "Dual DB Box Step-Ups",
+                "Weighted Wall Sit"
+            ]
+        );
+        assert_eq!(reps(&lines[0]), vec![Some(3); 4]);
+        assert_eq!(percents(&lines[0]), vec![Some(0.60); 4]);
+        for line in &lines[1..] {
+            assert_eq!(line.sets.len(), 4, "16 minutes over 4 stations: {line:?}");
+        }
+    }
+
+    #[test]
+    fn a_multiplied_complex_rep_line_lists_that_many_sets() {
+        // 2026-11-24 Performance: "2 X 5+5" is two sets of the complex, five reps of each part.
+        let lines =
+            parse("A. 18 Min to Work:\nStrict Press + Push Press\n2 X 5+5\n2 X 4+4\n2 X 3+3");
+        assert_eq!(names(&lines), vec!["Strict Press", "Push Press"]);
+        let ladder = [5, 5, 4, 4, 3, 3].map(Some).to_vec();
+        assert_eq!(reps(&lines[0]), ladder);
+        assert_eq!(reps(&lines[1]), ladder);
+    }
+
+    #[test]
+    fn a_percentage_at_the_end_of_a_plus_combo_loads_every_part() {
+        // 2026-11-23 Performance.
+        let lines = parse("A.Every 3:00 x 5 Sets\n1 Pause Back Squat + 3 BackSquats @ 80%");
+        assert_eq!(names(&lines), vec!["Pause Back Squat", "BackSquats"]);
+        assert_eq!(percents(&lines[0]), vec![Some(0.80); 5]);
+        assert_eq!(reps(&lines[0]), vec![Some(1); 5]);
+        assert_eq!(reps(&lines[1]), vec![Some(3); 5]);
+    }
+
+    #[test]
+    fn november_announcements_and_format_lines_are_not_exercises() {
+        for desc in [
+            "CLASSES 8 & 9 ONLY",
+            "CLASSES 12P & 4,5P",
+            "Teams of 2, For Time",
+            "100 Calorie Buy out",
+            "Machine Conversions:",
+        ] {
+            let lines = parse(desc);
+            assert!(
+                lines.is_empty(),
+                "expected no exercises from {desc:?}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_pair_on_a_machine_is_calories_and_a_hold_count_is_seconds() {
+        // 2026-11-29 "12/10 Ski" and 2026-11-19 "30/ Side Plank" both reported "reps dropped":
+        // a machine takes calories and a plank takes seconds, never reps.
+        let lines = parse("35:00 EMOM\nMinute 4: 12/10 Ski\nMinute 5: Rest");
+        assert_eq!(names(&lines), vec!["Ski"]);
+        assert_eq!(lines[0].sets[0].reps, None);
+        assert_eq!(lines[0].sets[0].duration_seconds, Some(60));
+
+        let lines =
+            parse("A. EMOM X 18\nMin 1- 12 DB Push Press\nMin 2- Row\nMin 3- 30/ Side Plank");
+        // "30/ Side" is thirty a side, of a plank.
+        assert_eq!(names(&lines), vec!["DB Push Press", "Row", "Plank"]);
+        assert_eq!(lines[2].sets.len(), 6);
+        assert_eq!(lines[2].sets[0].reps, None);
+        assert_eq!(lines[2].sets[0].duration_seconds, Some(30));
+
+        // Rep movements that merely start with "plank" keep their reps.
+        assert_eq!(parse("10 Plank Jacks")[0].sets[0].reps, Some(10));
     }
 }
