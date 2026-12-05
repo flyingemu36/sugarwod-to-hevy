@@ -64,26 +64,51 @@ pub async fn resolve(
         return Ok(Resolution::Skip);
     }
 
-    if let Some(alias) = aliases.get(&normalized_key).await? {
+    if let Some(resolution) = lookup(&normalized_key, aliases, catalog).await? {
+        return Ok(resolution);
+    }
+
+    // "Row or Ski", "BB or KB Deadlift": the coach offers a choice, and any side that resolves is
+    // a movement the athlete may do. Tried last, so a curated alias for the whole line still wins.
+    // A side that is noise doesn't make the whole line noise, so only a real hit is taken.
+    for alternative in or_alternatives(&normalized_key) {
+        if let Some(resolved @ Resolution::Resolved { .. }) =
+            lookup(&alternative, aliases, catalog).await?
+        {
+            return Ok(resolved);
+        }
+    }
+
+    Ok(Resolution::Unmapped)
+}
+
+/// One already-normalized key: exact alias, then exact catalog title, then the fuzzy candidates.
+/// `None` is a miss.
+async fn lookup(
+    normalized_key: &str,
+    aliases: &impl AliasStore,
+    catalog: &impl CatalogStore,
+) -> Result<Option<Resolution>> {
+    if let Some(alias) = aliases.get(normalized_key).await? {
         if alias.canonical_title == SKIP_SENTINEL {
-            return Ok(Resolution::Skip);
+            return Ok(Some(Resolution::Skip));
         }
         // Alias rows don't carry catalog metadata (`is_loaded_type`, `kind`) — it's catalog data,
         // not translation data — so recover it with a cheap primary-key lookup by id.
         let entry = catalog.find_by_id(&alias.hevy_template_id).await?;
         let is_loaded_type = entry.as_ref().map(|c| c.is_loaded_type).unwrap_or(false);
         let kind = entry.map(|c| c.kind).unwrap_or_default();
-        return Ok(Resolution::Resolved {
+        return Ok(Some(Resolution::Resolved {
             hevy_template_id: alias.hevy_template_id,
             is_loaded_type,
             kind,
-        });
+        }));
     }
 
-    if let Some(catalog_entry) = catalog.find_by_normalized_title(&normalized_key).await? {
+    if let Some(catalog_entry) = catalog.find_by_normalized_title(normalized_key).await? {
         aliases
             .put(
-                &normalized_key,
+                normalized_key,
                 AliasEntry {
                     canonical_title: catalog_entry.title.clone(),
                     hevy_template_id: catalog_entry.hevy_template_id.clone(),
@@ -91,11 +116,11 @@ pub async fn resolve(
                 "auto-resolved",
             )
             .await?;
-        return Ok(Resolution::Resolved {
+        return Ok(Some(Resolution::Resolved {
             hevy_template_id: catalog_entry.hevy_template_id,
             is_loaded_type: catalog_entry.is_loaded_type,
             kind: catalog_entry.kind,
-        });
+        }));
     }
 
     // Fuzzy fallback — only after an exact alias AND exact catalog miss, so it can never override
@@ -104,7 +129,7 @@ pub async fn resolve(
     // singular/plural drift ("Burpees" -> "Burpee"), droppable qualifiers ("DB Alt Snatch") and
     // walk/carry synonyms. A hit writes back an alias for the original key (source
     // `auto-resolved-variant`, so fuzzy matches are auditable and O(1) next time).
-    for candidate in resolution_candidates(&normalized_key) {
+    for candidate in resolution_candidates(normalized_key) {
         // Each candidate is tried against the alias table before the catalog. Curated aliases
         // carry the coach vocabulary the catalog never will — "kb farmer carry" -> Farmers Walk —
         // and checking only the catalog meant "KB Farmer Walk" missed it over a one-word
@@ -114,19 +139,19 @@ pub async fn resolve(
             if alias.canonical_title != SKIP_SENTINEL && !alias.hevy_template_id.is_empty() {
                 let entry = catalog.find_by_id(&alias.hevy_template_id).await?;
                 aliases
-                    .put(&normalized_key, alias.clone(), "auto-resolved-variant")
+                    .put(normalized_key, alias.clone(), "auto-resolved-variant")
                     .await?;
-                return Ok(Resolution::Resolved {
+                return Ok(Some(Resolution::Resolved {
                     hevy_template_id: alias.hevy_template_id,
                     is_loaded_type: entry.as_ref().map(|c| c.is_loaded_type).unwrap_or(false),
                     kind: entry.map(|c| c.kind).unwrap_or_default(),
-                });
+                }));
             }
         }
         if let Some(catalog_entry) = catalog.find_by_normalized_title(&candidate).await? {
             aliases
                 .put(
-                    &normalized_key,
+                    normalized_key,
                     AliasEntry {
                         canonical_title: catalog_entry.title.clone(),
                         hevy_template_id: catalog_entry.hevy_template_id.clone(),
@@ -134,15 +159,48 @@ pub async fn resolve(
                     "auto-resolved-variant",
                 )
                 .await?;
-            return Ok(Resolution::Resolved {
+            return Ok(Some(Resolution::Resolved {
                 hevy_template_id: catalog_entry.hevy_template_id,
                 is_loaded_type: catalog_entry.is_loaded_type,
                 kind: catalog_entry.kind,
-            });
+            }));
         }
     }
 
-    Ok(Resolution::Unmapped)
+    Ok(None)
+}
+
+/// The sides of an "X or Y" key, in the order to try them, each followed by its reading with the
+/// word the coach wrote only once: "bb or kb deadlift" offers "bb", then "bb deadlift" (the last
+/// side's tail), then "kb deadlift"; "box step or jump overs" offers "box step", "box step overs",
+/// "jump overs", then "box jump overs" (the first side's head). Empty when there is no "or".
+fn or_alternatives(normalized_key: &str) -> Vec<String> {
+    let tokens: Vec<&str> = normalized_key.split_whitespace().collect();
+    let sides: Vec<&[&str]> = tokens
+        .split(|t| *t == "or")
+        .filter(|side| !side.is_empty())
+        .collect();
+    if sides.len() < 2 {
+        return Vec::new();
+    }
+    let (first, last) = (sides[0], sides[sides.len() - 1]);
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |words: Vec<&str>| {
+        let key = words.join(" ");
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    };
+    for (i, side) in sides.iter().enumerate() {
+        push(side.to_vec());
+        if i == 0 && side.len() <= last.len() && last.len() > 1 {
+            push([*side, &last[1..]].concat());
+        }
+        if i > 0 && side.len() <= first.len() && first.len() > 1 {
+            push([&first[..1], *side].concat());
+        }
+    }
+    out
 }
 
 /// Equipment/shorthand abbreviations coaches write vs. how Hevy's catalog spells them out.
@@ -154,12 +212,26 @@ const ABBREVIATIONS: &[(&str, &str)] = &[
     ("sl", "single leg"),
 ];
 
+/// Equipment written out in full — "Dumbbell Hip Thrusts" (2026-11-17). Moved to the end like an
+/// abbreviation's expansion, since "Hip Thrust (Dumbbell)" is how Hevy titles it.
+const EQUIPMENT_WORDS: &[&str] = &["dumbbell", "kettlebell", "barbell"];
+
+/// Shorthand for the movement itself rather than its equipment. Expanded in place and never moved:
+/// "DB RDL" is "Romanian Deadlift (Dumbbell)", whose equipment still goes last.
+const MOVEMENT_ABBREVIATIONS: &[(&str, &str)] = &[
+    ("dl", "deadlift"),
+    ("rdl", "romanian deadlift"),
+    ("oh", "overhead"),
+    ("hs", "handstand"),
+];
+
 /// Qualifier words that describe *how* a movement is done rather than *which* movement it is —
 /// "DB Alt Snatch" is a DB snatch, "Max Power Cleans" are power cleans, "Heavy DB Box Step Overs"
 /// are DB box step overs. Hevy titles never carry them, so the catalog title a coach means can
 /// only be reached once they are dropped. "single" is handled separately (see
 /// `strip_single_qualifier`) because "single arm"/"single leg" must survive.
-const DROPPABLE_QUALIFIERS: &[&str] = &["alt", "alternating", "max", "heavy", "strict"];
+/// "Synchro" is a partner format: both partners do the same rep together (2026-11-28).
+const DROPPABLE_QUALIFIERS: &[&str] = &["alt", "alternating", "max", "heavy", "strict", "synchro"];
 
 /// Word swaps that name the same movement. Coaches write "KB Farmer Walk" and "KB Farmer Carry"
 /// interchangeably, and the alias table holds only one spelling of each.
@@ -192,6 +264,20 @@ fn resolution_candidates(normalized_key: &str) -> Vec<String> {
         variants.push(without_sa);
     }
     for i in 0..variants.len() {
+        let expanded: Vec<String> = variants[i]
+            .iter()
+            .flat_map(
+                |t| match MOVEMENT_ABBREVIATIONS.iter().find(|(ab, _)| ab == t) {
+                    Some((_, full)) => full.split_whitespace().map(String::from).collect(),
+                    None => vec![t.clone()],
+                },
+            )
+            .collect();
+        if expanded != variants[i] {
+            variants.push(expanded);
+        }
+    }
+    for i in 0..variants.len() {
         let swapped: Vec<String> = variants[i]
             .iter()
             .map(|t| match SYNONYMS.iter().find(|(from, _)| from == t) {
@@ -201,6 +287,16 @@ fn resolution_candidates(normalized_key: &str) -> Vec<String> {
             .collect();
         if swapped != variants[i] {
             variants.push(swapped);
+        }
+    }
+    // Last of all, a trailing "with …" dropped: "Sled pull with ropes" (2026-11-24) is a sled
+    // pull, and the setup it names is never part of a Hevy title.
+    for i in 0..variants.len() {
+        if let Some(pos) = variants[i].iter().position(|t| t == "with" || t == "w") {
+            if pos > 0 {
+                let head = variants[i][..pos].to_vec();
+                variants.push(head);
+            }
         }
     }
 
@@ -227,6 +323,15 @@ fn spelling_forms(tokens: &[String]) -> Vec<String> {
     let mut abbrev_tokens: Vec<String> = Vec::new();
     let mut plain_tokens: Vec<String> = Vec::new();
     for tok in tokens {
+        let spelled_out = EQUIPMENT_WORDS
+            .iter()
+            .find(|w| tok == *w || tok.strip_suffix('s') == Some(**w));
+        if let Some(word) = spelled_out {
+            expanded.push(word.to_string());
+            expansion_words.push(word.to_string());
+            abbrev_tokens.push(word.to_string());
+            continue;
+        }
         match ABBREVIATIONS.iter().find(|(ab, _)| *ab == tok) {
             Some((_, full)) => {
                 for w in full.split_whitespace() {
@@ -268,7 +373,7 @@ fn spelling_forms(tokens: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for base in &bases {
         out.push(base.join(" "));
-        out.push(swap_last_token_plurality(base));
+        out.extend(plurality_forms(base));
     }
     out
 }
@@ -306,17 +411,38 @@ fn strip_single_qualifier(tokens: &[String]) -> Option<&[String]> {
     }
 }
 
-/// Crude singular<->plural: toggle a trailing "s" on the last token, rejoined. "renegade rows"
-/// -> "renegade row"; "burpee" -> "burpees".
-fn swap_last_token_plurality(tokens: &[String]) -> String {
-    let mut t = tokens.to_vec();
-    if let Some(last) = t.last_mut() {
-        match last.strip_suffix('s') {
-            Some(stripped) => *last = stripped.to_string(),
-            None => last.push('s'),
+/// The key with one token's singular/plural toggled, rejoined: the last token first ("renegade
+/// rows" -> "renegade row"), then each earlier word, right to left. The earlier words matter where
+/// the noun isn't last — "hip thrusts dumbbell", or "devil press" for Hevy's "Devil's Press".
+/// Tokens under three letters ("db", "a") are left alone.
+fn plurality_forms(tokens: &[String]) -> Vec<String> {
+    (0..tokens.len())
+        .rev()
+        .filter(|&i| tokens[i].len() >= 3 && tokens[i].chars().all(char::is_alphabetic))
+        .map(|i| {
+            let mut t = tokens.to_vec();
+            t[i] = toggle_plural(&t[i]);
+            t.join(" ")
+        })
+        .collect()
+}
+
+/// Crude singular<->plural of one word: "squats" <-> "squat", "snatches" <-> "snatch", "presses"
+/// <-> "press".
+fn toggle_plural(word: &str) -> String {
+    const ES: &[&str] = &["ch", "sh", "ss", "x"];
+    if let Some(stem) = word.strip_suffix("es") {
+        if ES.iter().any(|e| stem.ends_with(e)) {
+            return stem.to_string();
         }
     }
-    t.join(" ")
+    if ES.iter().any(|e| word.ends_with(e)) {
+        return format!("{word}es");
+    }
+    match word.strip_suffix('s') {
+        Some(stem) => stem.to_string(),
+        None => format!("{word}s"),
+    }
 }
 
 #[cfg(test)]
@@ -780,5 +906,96 @@ mod tests {
         let catalog = InMemoryCatalogStore::default();
         let res = resolve("Max Rounds", &aliases, &catalog).await.unwrap();
         assert!(matches!(res, Resolution::Unmapped), "{res:?}");
+    }
+
+    fn catalog(rows: &[(&str, &str)]) -> InMemoryCatalogStore {
+        let store = InMemoryCatalogStore::default();
+        for (key, id) in rows {
+            store.rows.lock().unwrap().insert(
+                key.to_string(),
+                CatalogEntry {
+                    hevy_template_id: id.to_string(),
+                    title: key.to_string(),
+                    is_loaded_type: true,
+                    kind: "weight_reps".to_string(),
+                },
+            );
+        }
+        store
+    }
+
+    async fn resolved_id(
+        key: &str,
+        aliases: &InMemoryAliasStore,
+        catalog: &InMemoryCatalogStore,
+    ) -> Option<String> {
+        match resolve(key, aliases, catalog).await.unwrap() {
+            Resolution::Resolved {
+                hevy_template_id, ..
+            } => Some(hevy_template_id),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn november_spellings_reach_templates_already_in_the_catalog() {
+        // Each of these was reported unmapped between 2026-11-17 and 11-29 with its template
+        // sitting in the catalog or alias table.
+        let aliases = alias(&[
+            ("hang power snatches", "Power Snatch", "PS"),
+            ("deadlift", "Deadlift (Barbell)", "DL"),
+        ]);
+        let catalog = catalog(&[
+            ("hip thrust dumbbell", "HTD"),
+            ("devils press", "DP"),
+            ("sled pull", "SP"),
+            ("romanian deadlift dumbbell", "RDLD"),
+        ]);
+        for (key, want) in [
+            // A spelled-out equipment word moves to the end like an abbreviation, and the noun
+            // in front of it is singularized.
+            ("Dumbbell Hip Thrusts", "HTD"),
+            // The plural is on the first word of "Devil's Press".
+            ("Devil Press", "DP"),
+            // "-es" plurals.
+            ("Hang Power Snatch", "PS"),
+            // A partner-format word, not a movement.
+            ("Synchro Deadlifts", "DL"),
+            // A trailing "with …" names the setup, not a different movement.
+            ("Sled pull with ropes", "SP"),
+            ("DB RDL", "RDLD"),
+        ] {
+            assert_eq!(
+                resolved_id(key, &aliases, &catalog).await.as_deref(),
+                Some(want),
+                "{key}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn either_side_of_an_or_may_resolve_the_line() {
+        // 2026-11-19 / 11-27: four "X or Y" lines unmapped, every one with a mappable side.
+        let aliases = alias(&[
+            ("bb deadlift", "Deadlift (Barbell)", "DL"),
+            ("row", "Rowing Machine", "ROW"),
+            ("box jump overs", "Box Jump", "BJ"),
+        ]);
+        let catalog = catalog(&[("handstand hold", "HH")]);
+        for (key, want) in [
+            ("Row or Ski", "ROW"),
+            // The shared noun is written once: "BB [Deadlift] or KB Deadlift".
+            ("BB or KB Deadlift", "DL"),
+            ("HS Hold or Plate OH hold", "HH"),
+            // "Box [jump] step or jump overs": the shared head is the first word.
+            ("Box step or jump overs", "BJ"),
+        ] {
+            assert_eq!(
+                resolved_id(key, &aliases, &catalog).await.as_deref(),
+                Some(want),
+                "{key}"
+            );
+        }
+        assert_eq!(resolved_id("Up or Down", &aliases, &catalog).await, None);
     }
 }
