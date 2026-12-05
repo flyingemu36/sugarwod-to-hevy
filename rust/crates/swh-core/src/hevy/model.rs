@@ -4,13 +4,12 @@
 use serde::{Deserialize, Serialize};
 
 // ---- Exercise template catalog (GET /v1/exercise_templates) ----
-// Hevy's *published* OpenAPI spec (https://api.hevyapp.com/docs/swagger-ui-init.js) claims this
-// field is `equipment_category` (a fixed enum) — but a live gamma integration test run against
-// the real endpoint proved the actual wire response uses `equipment` (a plain string, e.g.
-// "barbell"/"dumbbell"/"none"/"other"). The docs and the live behavior have drifted apart;
-// this code trusts the live response. Full writeup in
-// docs/bug-reports/hevy-openapi-equipment-field-mismatch.md — if you are ever tempted to
-// "fix" this back to match the published spec, don't: the spec is what's wrong.
+// The wire field is `equipment`, a string drawn from the spec's `EquipmentCategory` enum. Hevy's
+// old published spec called it `equipment_category`, which the live API never sent; the current
+// spec (https://developers.hevy.com/openapi.json) names it `equipment` too. Re-verified against
+// the full live catalog on 2026-12-05: all 632 templates carry `equipment`, none
+// `equipment_category`, and every value is in the enum. The field stays a `String` rather than
+// an enum so a value Hevy adds later cannot fail the whole catalog page.
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExerciseTemplatesPage {

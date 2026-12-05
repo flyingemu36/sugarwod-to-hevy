@@ -43,7 +43,7 @@ Everything below follows from a handful of deliberate choices:
   Discord webhook URL, when notifications are enabled at all, is an SSM SecureString written by
   hand. CDK references both by name only.
 - **The live API is ground truth, not the docs.** Hevy's published OpenAPI spec has drifted from
-  its real wire behavior in several places. Every integration is verified against the live
+  its real wire behavior before. Every integration is verified against the live
   service and coded to match reality (see [Hard-won invariants](#hard-won-invariants)).
 
 ## System architecture
@@ -323,11 +323,11 @@ plainly so they're not "cleaned up" by a future change:
 - **Never wrap a non-idempotent write in retry.** `create_routine` (`POST`) is *not* retried:
   if the server accepted the write but the response failed to parse, a blind retry creates a
   duplicate routine. Retry belongs around idempotent reads only; a failed write surfaces directly.
-- **Trust the live API over the published spec.** Hevy's OpenAPI spec disagrees with its real
-  wire behavior in at least three places (the `equipment` field's name, and the response
-  envelopes for `POST` vs `PUT /v1/routines` — which are wrapped differently, one even nesting the
-  object inside a single-element array). The client tolerates all observed shapes and is coded to
-  the live responses, not the docs.
+- **Trust the live API over the published spec.** Hevy's OpenAPI spec once disagreed with its
+  real wire behavior in three places: the `equipment` field's name, and the response envelopes
+  for `POST` and `PUT /v1/routines` (a live `PUT` once nested the routine inside a single-element
+  array). As of 2026-12-05 the current spec matches the live API on all three, but the client
+  still tolerates every shape it has seen and is coded to the live responses, not the docs.
 - **Include the raw response body in error messages.** Wire-format surprises are only diagnosable
   if the failing payload is in the error. Stringify-only error mapping hides exactly the detail
   you need.
