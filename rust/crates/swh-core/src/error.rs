@@ -12,6 +12,9 @@ pub enum SwhError {
     #[error("SugarWOD response parse failed: {0}")]
     SugarWodParse(String),
 
+    #[error("Hevy response parse failed: {0}")]
+    HevyParse(String),
+
     #[error("Hevy API error (status {status}): {body}")]
     HevyApi { status: u16, body: String },
 

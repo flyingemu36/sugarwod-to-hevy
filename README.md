@@ -190,9 +190,6 @@ catch "works with my credentials but the deployed role can't do X" bugs. Note th
 - **Movement resolution depends on your alias data.** A movement whose name the parser reads
   cleanly but that has no alias and no catalog title match is reported as unmapped and omitted
   from the routine. Adding the alias is the fix; see `cdk/scripts/exercise-translation.json`.
-- **Hevy's published OpenAPI spec does not match its live behavior** in at least two places. This
-  code trusts the live responses. See
-  [docs/bug-reports/hevy-openapi-equipment-field-mismatch.md](docs/bug-reports/hevy-openapi-equipment-field-mismatch.md).
 
 ## Documentation
 

@@ -4,13 +4,12 @@
 use serde::{Deserialize, Serialize};
 
 // ---- Exercise template catalog (GET /v1/exercise_templates) ----
-// Hevy's *published* OpenAPI spec (https://api.hevyapp.com/docs/swagger-ui-init.js) claims this
-// field is `equipment_category` (a fixed enum) — but a live gamma integration test run against
-// the real endpoint proved the actual wire response uses `equipment` (a plain string, e.g.
-// "barbell"/"dumbbell"/"none"/"other"). The docs and the live behavior have drifted apart;
-// this code trusts the live response. Full writeup in
-// docs/bug-reports/hevy-openapi-equipment-field-mismatch.md — if you are ever tempted to
-// "fix" this back to match the published spec, don't: the spec is what's wrong.
+// The wire field is `equipment`, a string drawn from the spec's `EquipmentCategory` enum. Hevy's
+// old published spec called it `equipment_category`, which the live API never sent; the current
+// spec (https://developers.hevy.com/openapi.json) names it `equipment` too. Re-verified against
+// the full live catalog on 2026-12-05: all 632 templates carry `equipment`, none
+// `equipment_category`, and every value is in the enum. The field stays a `String` rather than
+// an enum so a value Hevy adds later cannot fail the whole catalog page.
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExerciseTemplatesPage {
@@ -162,13 +161,14 @@ pub struct ExerciseHistoryEntry {
 }
 
 // ---- Routine create/update (POST|PUT /v1/routines) ----
-// Verified response shapes against the live spec: unlike a single `GET /v1/routines/{id}`
-// (which wraps the routine in `{"routine": {...}}`), POST and PUT both return the `Routine`
-// object *directly* — no wrapper. Confirmed against the live API, not assumed from the docs.
+// POST, PUT and GET all return the routine wrapped as `{"routine": {...}}`: what the current spec
+// documents, and what all three returned live on 2026-12-05. Older shapes (bare, and a
+// single-element array from PUT) are still accepted; see `parse_routine_response` in client.rs.
 //
-// PUT's request body also does NOT accept `folder_id` (POST does) — verified from
-// `PutRoutinesRequestBody` vs `PostRoutinesRequestBody` in the spec — hence two distinct
-// wrapper/body types below rather than one shared struct with an ignored field.
+// The update body leaves out `folder_id`, so an update never moves a routine out of the folder
+// it was created in. The current spec does list `folder_id` on PUT (the old one did not), but
+// this system never needs to change it, hence two distinct body types rather than one shared
+// struct with a field that must be left unset.
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CreateRoutinePayload {
@@ -228,8 +228,8 @@ impl RoutineSet {
     }
 }
 
-/// Response body for both `POST /v1/routines` (201) and `PUT /v1/routines/{id}` (200) — the
-/// `Routine` object directly, unwrapped. Only `id` is modeled; the rest of the payload
+/// The routine inside a `POST /v1/routines` (201) or `PUT /v1/routines/{id}` (200) response, after
+/// `parse_routine_response` has removed the `{"routine": ...}` wrapper. Only `id` is modeled; the rest of the payload
 /// (exercises, timestamps, etc.) isn't needed by this system and is ignored by serde.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RoutineResponse {

@@ -39,7 +39,7 @@ impl HevyClient {
                 }
                 resp.json::<T>()
                     .await
-                    .map_err(|e| SwhError::SugarWodParse(format!("hevy response parse: {e}")))
+                    .map_err(|e| SwhError::HevyParse(e.to_string()))
             }
         })
         .await
@@ -157,20 +157,21 @@ impl HevyClient {
 }
 
 /// Parses a `POST`/`PUT /v1/routines` response body into a `RoutineResponse`, tolerating every
-/// shape seen in practice so far — Hevy's API has proven inconsistent enough here that guessing
-/// a single "correct" shape from the docs isn't reliable (same docs-vs-live drift already found
-/// on `equipment`/`equipment_category`, see `hevy/model.rs`):
-///   - the published OpenAPI spec claims the `Routine` object directly, unwrapped
-///   - a real `POST` against the live API returned it wrapped in `{"routine": {...}}`
-///   - a real `PUT` in the same session returned it wrapped in `{"routine": [{...}]}`
-///     — an array containing one object, not a bare object
+/// shape Hevy has documented or sent:
+///   - `{"routine": {...}}` — what the current spec documents for both `POST` and `PUT`, and what
+///     both returned live when re-checked on 2026-12-05
+///   - the `Routine` object directly, unwrapped — what Hevy's old published spec claimed
+///   - `{"routine": [{...}]}`, an array holding one object — what a live `PUT` returned in an
+///     earlier session
 ///
-/// Handles all three: unwrap a top-level `"routine"` key if present, then unwrap one level of
-/// array if what's left is an array, before deserializing whatever object remains.
+/// The older shapes stay accepted because they cost nothing to handle and a regression to either
+/// would otherwise fail a sync after Hevy had already accepted the write. Unwraps a top-level
+/// `"routine"` key if present, then one level of array if what's left is an array, before
+/// deserializing whatever object remains.
 fn parse_routine_response(body: &str) -> Result<RoutineResponse> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|e| {
-        SwhError::SugarWodParse(format!(
-            "hevy response was not valid JSON: {e} (body: {body})"
+        SwhError::HevyParse(format!(
+            "routine response was not valid JSON: {e} (body: {body})"
         ))
     })?;
 
@@ -181,8 +182,8 @@ fn parse_routine_response(body: &str) -> Result<RoutineResponse> {
     };
 
     serde_json::from_value(target.clone()).map_err(|e| {
-        SwhError::SugarWodParse(format!(
-            "hevy routine response missing expected fields: {e} (body: {body})"
+        SwhError::HevyParse(format!(
+            "routine response missing expected fields: {e} (body: {body})"
         ))
     })
 }
@@ -192,7 +193,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_unwrapped_shape_per_the_published_docs() {
+    fn parses_unwrapped_shape_from_the_old_published_docs() {
         let body = r#"{"id":"00000000-0000-4000-8000-000000000001","title":"Test Routine"}"#;
         let parsed = parse_routine_response(body).unwrap();
         assert_eq!(parsed.id, "00000000-0000-4000-8000-000000000001");
@@ -216,6 +217,8 @@ mod tests {
     fn error_message_includes_raw_body_for_diagnosability() {
         let body = r#"{"unexpected":"shape"}"#;
         let err = parse_routine_response(body).unwrap_err();
+        assert!(matches!(err, SwhError::HevyParse(_)), "{err:?}");
+        assert!(err.to_string().starts_with("Hevy response parse failed"));
         assert!(err.to_string().contains("unexpected"));
     }
 }

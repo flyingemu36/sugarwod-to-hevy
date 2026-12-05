@@ -61,7 +61,7 @@ real problem:
   resource name belongs in `cdk/lib/config.ts` and reaches Rust through an environment variable.
   Required config has no fallback default — failing loudly beats syncing the wrong gym silently.
 - **Trust the live API over the published spec.** Hevy's OpenAPI document has drifted from real
-  wire behavior in several places. If they disagree, verify against the live service and code to
+  wire behavior before. If they disagree, verify against the live service and code to
   what it actually returns, with a comment saying so.
 - **Every source file carries an SPDX header.** New `.rs`/`.ts` files need:
   ```
