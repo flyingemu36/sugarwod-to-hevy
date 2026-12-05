@@ -29,6 +29,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "Station N" groups, " + " combos, feet distances, ":15/:15" holds and spelled-out "Calorie".
 - `normalize` drops apostrophes instead of splitting on them, so "Devils Press" reaches "Devil's
   Press". Re-run `refresh-catalog` after deploying to rewrite the stored keys.
+- A Hevy response that failed to parse was reported as "SugarWOD response parse failed". It now
+  reads "Hevy response parse failed".
 
 ### Added
 

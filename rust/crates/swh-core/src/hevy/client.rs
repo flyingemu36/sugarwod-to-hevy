@@ -39,7 +39,7 @@ impl HevyClient {
                 }
                 resp.json::<T>()
                     .await
-                    .map_err(|e| SwhError::SugarWodParse(format!("hevy response parse: {e}")))
+                    .map_err(|e| SwhError::HevyParse(e.to_string()))
             }
         })
         .await
@@ -170,8 +170,8 @@ impl HevyClient {
 /// deserializing whatever object remains.
 fn parse_routine_response(body: &str) -> Result<RoutineResponse> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|e| {
-        SwhError::SugarWodParse(format!(
-            "hevy response was not valid JSON: {e} (body: {body})"
+        SwhError::HevyParse(format!(
+            "routine response was not valid JSON: {e} (body: {body})"
         ))
     })?;
 
@@ -182,8 +182,8 @@ fn parse_routine_response(body: &str) -> Result<RoutineResponse> {
     };
 
     serde_json::from_value(target.clone()).map_err(|e| {
-        SwhError::SugarWodParse(format!(
-            "hevy routine response missing expected fields: {e} (body: {body})"
+        SwhError::HevyParse(format!(
+            "routine response missing expected fields: {e} (body: {body})"
         ))
     })
 }
@@ -217,6 +217,8 @@ mod tests {
     fn error_message_includes_raw_body_for_diagnosability() {
         let body = r#"{"unexpected":"shape"}"#;
         let err = parse_routine_response(body).unwrap_err();
+        assert!(matches!(err, SwhError::HevyParse(_)), "{err:?}");
+        assert!(err.to_string().starts_with("Hevy response parse failed"));
         assert!(err.to_string().contains("unexpected"));
     }
 }
