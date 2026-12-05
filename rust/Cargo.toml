@@ -13,9 +13,6 @@ version = "0.1.0"
 license = "AGPL-3.0-or-later"
 authors = ["Eamun Rahimi <eamun@eamunrahimi.com>"]
 repository = "https://github.com/flyingemu36/sugarwod-to-hevy"
-homepage = "https://github.com/flyingemu36/sugarwod-to-hevy"
-keywords = ["crossfit", "hevy", "sugarwod", "aws-lambda", "serverless"]
-categories = ["command-line-utilities"]
 description = "Turns a gym's daily SugarWOD workout into a ready-to-run Hevy routine, with loads filled in from your own lift history."
 
 [workspace.dependencies]
