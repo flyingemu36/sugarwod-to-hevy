@@ -210,6 +210,8 @@ const ABBREVIATIONS: &[(&str, &str)] = &[
     ("bb", "barbell"),
     ("sa", "single arm"),
     ("sl", "single leg"),
+    // Hevy titles a TRX movement "(Suspension)": "TRX bicep Curl" is "Bicep Curl (Suspension)".
+    ("trx", "suspension"),
 ];
 
 /// Equipment written out in full — "Dumbbell Hip Thrusts" (2026-11-17). Moved to the end like an
@@ -223,6 +225,7 @@ const MOVEMENT_ABBREVIATIONS: &[(&str, &str)] = &[
     ("rdl", "romanian deadlift"),
     ("oh", "overhead"),
     ("hs", "handstand"),
+    ("ext", "extension"),
 ];
 
 /// Qualifier words that describe *how* a movement is done rather than *which* movement it is —
@@ -233,6 +236,14 @@ const MOVEMENT_ABBREVIATIONS: &[(&str, &str)] = &[
 /// "Synchro" is a partner format: both partners do the same rep together (2026-11-28).
 const DROPPABLE_QUALIFIERS: &[&str] = &["alt", "alternating", "max", "heavy", "strict", "synchro"];
 
+/// Words dropped only once every other candidate has missed, because each also starts real Hevy
+/// titles: "Lateral Raise", "Front Rack Carry". Where the exact title is absent they name a
+/// variation of a movement that is there: "Box lateral step up" is a step up, "DB FR walking
+/// lunges" (front rack) a dumbbell walking lunge (2026-12-01 → 12-04). "SL" is deliberately not
+/// here: dropping it reaches the two-leg movement ("KB SL RDL" → a two-leg RDL), the wrong answer
+/// `strip_single_qualifier` exists to avoid.
+const LAST_RESORT_DROPS: &[&[&str]] = &[&["lateral"], &["fr"], &["front", "rack"]];
+
 /// Word swaps that name the same movement. Coaches write "KB Farmer Walk" and "KB Farmer Carry"
 /// interchangeably, and the alias table holds only one spelling of each.
 const SYNONYMS: &[(&str, &str)] = &[("walk", "carry"), ("carry", "walk")];
@@ -241,8 +252,9 @@ const SYNONYMS: &[(&str, &str)] = &[("walk", "carry"), ("carry", "walk")];
 ///
 /// Built from a short list of *variants* of the key, most faithful first: the key as written, the
 /// key with droppable qualifiers removed, the key with a single-arm "sa" also removed, and a
-/// walk/carry synonym swap of each. Every variant contributes itself plus its spelling forms
-/// (see `spelling_forms`). Garbage candidates are harmless: they simply miss.
+/// walk/carry synonym swap of each, and last of all the key with `LAST_RESORT_DROPS` removed.
+/// Every variant contributes itself plus its spelling forms (see `spelling_forms`). Garbage
+/// candidates are harmless: they simply miss.
 fn resolution_candidates(normalized_key: &str) -> Vec<String> {
     let tokens: Vec<String> = normalized_key
         .split_whitespace()
@@ -263,6 +275,7 @@ fn resolution_candidates(normalized_key: &str) -> Vec<String> {
     if without_sa != stripped && !without_sa.is_empty() {
         variants.push(without_sa);
     }
+    let last_resort = drop_last_resort_words(variants.last().unwrap());
     for i in 0..variants.len() {
         let expanded: Vec<String> = variants[i]
             .iter()
@@ -300,6 +313,10 @@ fn resolution_candidates(normalized_key: &str) -> Vec<String> {
         }
     }
 
+    if !last_resort.is_empty() && Some(&last_resort) != variants.last() {
+        variants.push(last_resort);
+    }
+
     let mut out: Vec<String> = Vec::new();
     for variant in &variants {
         for form in std::iter::once(variant.join(" ")).chain(spelling_forms(variant)) {
@@ -307,6 +324,29 @@ fn resolution_candidates(normalized_key: &str) -> Vec<String> {
                 out.push(form);
             }
         }
+    }
+    out
+}
+
+/// The tokens with every `LAST_RESORT_DROPS` word or phrase removed.
+fn drop_last_resort_words(tokens: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    'tokens: while i < tokens.len() {
+        for phrase in LAST_RESORT_DROPS {
+            let end = i + phrase.len();
+            if end <= tokens.len()
+                && tokens[i..end]
+                    .iter()
+                    .zip(phrase.iter())
+                    .all(|(t, p)| t == p)
+            {
+                i = end;
+                continue 'tokens;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
     }
     out
 }
@@ -997,5 +1037,42 @@ mod tests {
             );
         }
         assert_eq!(resolved_id("Up or Down", &aliases, &catalog).await, None);
+    }
+
+    #[tokio::test]
+    async fn december_spellings_reach_templates_already_in_the_catalog() {
+        // Each of these was reported unmapped between 2026-11-30 and 12-04 with its template
+        // sitting in the catalog or alias table.
+        let aliases = alias(&[
+            ("box step up", "Step Up", "SU"),
+            ("burpee over the bar", "Burpee Over the Bar", "BOB"),
+        ]);
+        let catalog = catalog(&[
+            ("triceps extension suspension", "TES"),
+            ("bicep curl suspension", "BCS"),
+            ("walking lunge dumbbell", "WLD"),
+            ("lateral raise", "LR"),
+            ("raise", "R"),
+        ]);
+        for (key, want) in [
+            // "TRX" is Hevy's "(Suspension)", and "Ext" is short for extension.
+            ("TRX tricep Ext", "TES"),
+            ("TRX bicep Curl", "BCS"),
+            // Last resort only: "lateral" and a front-rack hold name a variation of the movement.
+            ("Box lateral step up", "SU"),
+            ("Lateral Burpees Over the Bar", "BOB"),
+            ("DB FR walking lunges", "WLD"),
+            // The exact title still wins over the dropped form.
+            ("Lateral Raise", "LR"),
+        ] {
+            assert_eq!(
+                resolved_id(key, &aliases, &catalog).await.as_deref(),
+                Some(want),
+                "{key}"
+            );
+        }
+        // Single leg is never dropped to reach the two-leg movement.
+        let aliases = alias(&[("kb rdl", "Dumbbell Romanian Deadlift", "RDL")]);
+        assert_eq!(resolved_id("KB SL RDL", &aliases, &catalog).await, None);
     }
 }
