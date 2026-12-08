@@ -30,7 +30,7 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1184.0",
+    "@aws-sdk/client-dynamodb": "^3.1185.0",
     "@aws-sdk/util-dynamodb": "^3.996.9",
     "aws-cdk-lib": "^2.278.0",
     "cargo-lambda-cdk": "^0.0.36",
