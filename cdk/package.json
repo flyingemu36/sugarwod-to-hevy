@@ -25,14 +25,14 @@
   },
   "devDependencies": {
     "@types/node": "26.6.11",
-    "aws-cdk": "^2.1149.0",
+    "aws-cdk": "^2.1150.0",
     "ts-node": "^10.9.2",
     "typescript": "5.9.3"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1184.0",
-    "@aws-sdk/util-dynamodb": "^3.996.9",
-    "aws-cdk-lib": "^2.278.0",
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/util-dynamodb": "^3.996.10",
+    "aws-cdk-lib": "^2.279.0",
     "cargo-lambda-cdk": "^0.0.36",
     "constructs": "^10.8.1"
   }
